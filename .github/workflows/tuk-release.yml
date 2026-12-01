@@ -1,0 +1,26 @@
+# TUK: builds TUK Soporte (Windows x64 exe/msi, macOS x86_64/aarch64 dmg) and publishes
+# them as a prerelease named after the tag on this repository.
+name: TUK Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, e.g. tuk-v1.5.3-1"
+        required: true
+        type: string
+  push:
+    tags:
+      - "tuk-v*"
+
+jobs:
+  build:
+    # The repository default token is read-only; the release upload steps need contents: write.
+    permissions:
+      contents: write
+    uses: ./.github/workflows/flutter-build.yml
+    secrets: inherit
+    with:
+      upload-artifact: true
+      upload-tag: ${{ inputs.tag || github.ref_name }}
+      publish-update-metadata: false
