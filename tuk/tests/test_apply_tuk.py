@@ -9,7 +9,7 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tuk"))
 
-from apply_tuk import PatchAnchorMissing, TukConfig, apply  # noqa: E402
+from apply_tuk import ICON_TARGETS, NEW_ICON_FILES, PatchAnchorMissing, TukConfig, apply  # noqa: E402
 
 SRC = Path(os.environ.get("RUSTDESK_SRC", REPO))
 
@@ -45,6 +45,11 @@ def upstream_tree(tmp_path):
         dst = tmp_path / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(SRC / rel, dst)
+    for rel in ICON_TARGETS:  # icons patch needs its upstream destinations
+        dst = tmp_path / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if rel not in NEW_ICON_FILES:
+            dst.write_bytes(b"upstream")
     return tmp_path
 
 

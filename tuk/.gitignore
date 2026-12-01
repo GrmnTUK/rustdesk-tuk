@@ -1,0 +1,4 @@
+# upstream .gitignore ignores *png and *svg; generated TUK icons must be versioned
+!*.png
+!**/*.png
+!*.svg

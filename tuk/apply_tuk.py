@@ -179,9 +179,48 @@ TARGETS = [
 ]
 
 
+# --- icons ------------------------------------------------------------------
+# upstream path -> (w, h) of the generated image, "ico" (multi-size) or "icns".
+# For the svg the size is its viewBox. Sources live in tuk/icons/<same path>,
+# produced by tuk/make_icons.py. Binary files bypass the text pipeline.
+ICON_TARGETS: dict[str, tuple[int, int] | str] = {
+    "res/icon.png": (1024, 1024),
+    "res/mac-icon.png": (1024, 1024),
+    "res/icon.ico": "ico",
+    "res/tray-icon.ico": (32, 32),
+    "flutter/windows/runner/resources/app_icon.ico": "ico",
+    "flutter/macos/Runner/AppIcon.icns": "icns",
+    "flutter/assets/icon.png": (48, 48),
+    "flutter/assets/icon.ico": "ico",
+    "flutter/assets/icon.svg": (256, 256),
+    "flutter/assets/logo.png": (120, 120),
+}
+# targets that do not exist upstream at 1.5.3 (rdgen creates them too)
+NEW_ICON_FILES = frozenset(
+    {"flutter/assets/icon.png", "flutter/assets/icon.ico", "flutter/assets/logo.png"}
+)
+ICONS_DIR = Path(__file__).resolve().parent / "icons"
+
+
+def _plan_icons(repo_root: Path) -> list[tuple[Path, bytes]]:
+    """Check every source and destination; return the copies to perform."""
+    plan = []
+    for rel in ICON_TARGETS:
+        src = ICONS_DIR / rel
+        dest = repo_root / rel
+        ok = dest.parent.is_dir() if rel in NEW_ICON_FILES else dest.is_file()
+        if not ok or not src.is_file():
+            raise PatchAnchorMissing("icons", rel)
+        data = src.read_bytes()
+        if not dest.is_file() or dest.read_bytes() != data:
+            plan.append((dest, data))
+    return plan
+
+
 def apply(repo_root: Path, cfg: TukConfig) -> list[str]:
     """Apply all patches transactionally; return ids newly applied."""
     repo_root = Path(repo_root)
+    icon_plan = _plan_icons(repo_root)
     pending: dict[str, str] = {}
     applied: list[str] = []
     for t in TARGETS:
@@ -206,6 +245,10 @@ def apply(repo_root: Path, cfg: TukConfig) -> list[str]:
     for rel, text in pending.items():
         with open(repo_root / rel, "w", encoding="utf-8", newline="") as fh:
             fh.write(text)
+    for dest, data in icon_plan:
+        dest.write_bytes(data)
+    if icon_plan:
+        applied.append("icons")
     return applied
 
 
