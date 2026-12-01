@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""Idempotent source patcher for the TUK Soporte RustDesk client.
+
+Stdlib only. Every patch is made of exact anchors verified against upstream
+RustDesk 1.5.3. All anchors are validated and every new file content is built
+in memory before anything is written, so a missing anchor leaves the tree
+untouched. Each patched file ends with a ``TUK-PATCH:<id>`` marker comment,
+which makes a second run a no-op.
+
+The allow-unsigned-custom patch is a re-expression of
+rdgen/.github/patches/allowCustom.py (GPL-3.0), see tuk/patches/README.md.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from dataclasses import dataclass, fields
+from pathlib import Path
+from typing import Callable
+from xml.sax.saxutils import escape
+
+
+@dataclass
+class TukConfig:
+    server: str
+    key: str
+    internal_app_name: str
+    display_name: str
+    bundle_id: str
+
+
+class PatchAnchorMissing(Exception):
+    def __init__(self, patch_id: str, file: str):
+        super().__init__(f"patch '{patch_id}': anchor not found in {file}")
+        self.patch_id = patch_id
+        self.file = file
+
+
+Edit = Callable[[str, TukConfig], str]
+
+
+@dataclass
+class Target:
+    patch_id: str
+    file: str
+    comment: str  # format string with {m} for the marker text
+    edit: Edit
+
+
+def _sub_once(patch_id: str, file: str, text: str, pattern: str, repl: Callable) -> str:
+    new, n = re.subn(pattern, repl, text, flags=re.M)
+    if n != 1:
+        raise PatchAnchorMissing(patch_id, file)
+    return new
+
+
+def _eol(text: str) -> str:
+    return "\r\n" if "\r\n" in text else "\n"
+
+
+# --- server-const -----------------------------------------------------------
+def _server_const(text: str, cfg: TukConfig) -> str:
+    f = "libs/hbb_common/src/config.rs"
+    text = _sub_once(
+        "server-const", f, text,
+        r'^(pub const RENDEZVOUS_SERVERS: &\[&str\] = )&\["rs-ny\.rustdesk\.com"\];',
+        lambda m: f'{m.group(1)}&["{cfg.server}"];',
+    )
+    return _sub_once(
+        "server-const", f, text,
+        r'^(pub const RS_PUB_KEY: &str = )"[^"]*";',
+        lambda m: f'{m.group(1)}"{cfg.key}";',
+    )
+
+
+# --- allow-unsigned-custom (from rdgen allowCustom.py) ----------------------
+def _allow_unsigned_custom(text: str, cfg: TukConfig) -> str:
+    f = "src/common.rs"
+    lines = text.splitlines(keepends=True)
+    start_phrase = 'const KEY: &str = "5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=";'
+    idxs = [i for i, l in enumerate(lines) if l.strip() == start_phrase]
+    if len(idxs) != 1:
+        raise PatchAnchorMissing("allow-unsigned-custom", f)
+    s = idxs[0]
+    block = "".join(lines[s:s + 9])  # KEY line + the 8 following lines
+    if "get_rs_pk" not in block or "sign::verify" not in block:
+        raise PatchAnchorMissing("allow-unsigned-custom", f)
+    lines = lines[:s] + lines[s + 9:]
+    # rdgen also renames custom.txt -> custom_.txt in this file.
+    return "".join(l.replace("custom.txt", "custom_.txt") for l in lines)
+
+
+# --- no-update-notif --------------------------------------------------------
+def _no_update_notif(text: str, cfg: TukConfig) -> str:
+    return _sub_once(
+        "no-update-notif", "flutter/lib/desktop/pages/desktop_home_page.dart", text,
+        r"updateUrl\.isNotEmpty(?= &&)", lambda m: "false",
+    )
+
+
+# --- no-setup-server-tip (same change as removeSetupServerTip.diff) ---------
+def _no_setup_server_tip(text: str, cfg: TukConfig) -> str:
+    return _sub_once(
+        "no-setup-server-tip", "flutter/lib/desktop/pages/connection_page.dart", text,
+        r"^([ \t]*)(if \(!isIncomingOnly\) setupServerWidget\(\),)",
+        lambda m: f"{m.group(1)}//{m.group(2)}",
+    )
+
+
+# --- product-strings --------------------------------------------------------
+def _cargo(rel: str) -> Edit:
+    def edit(text: str, cfg: TukConfig) -> str:
+        for key, old in (
+            ("description", "RustDesk Remote Desktop"),
+            ("ProductName", "RustDesk"),
+            ("FileDescription", "RustDesk Remote Desktop"),
+        ):
+            text = _sub_once(
+                "product-strings", rel, text,
+                rf'^({key} = )"{re.escape(old)}"',
+                lambda m: f'{m.group(1)}"{cfg.display_name}"',
+            )
+        return text
+    return edit
+
+
+def _runner_rc(text: str, cfg: TukConfig) -> str:
+    f = "flutter/windows/runner/Runner.rc"
+    for key, old in (("FileDescription", "RustDesk Remote Desktop"), ("ProductName", "RustDesk")):
+        text = _sub_once(
+            "product-strings", f, text,
+            rf'^(\s*VALUE "{key}", )"{re.escape(old)}"',
+            lambda m: f'{m.group(1)}"{cfg.display_name}"',
+        )
+    return text
+
+
+def _info_plist(text: str, cfg: TukConfig) -> str:
+    f = "flutter/macos/Runner/Info.plist"
+    eol = _eol(text)
+    name = escape(cfg.display_name)
+    text = _sub_once(
+        "product-strings", f, text,
+        r"(<key>CFBundleName</key>\s*)<string>[^<]*</string>",
+        lambda m: (
+            f"{m.group(1)}<string>{name}</string>{eol}"
+            f"\t<key>CFBundleDisplayName</key>{eol}\t<string>{name}</string>"
+        ),
+    )
+    return _sub_once(
+        "product-strings", f, text,
+        r"(<key>CFBundleIdentifier</key>\s*)<string>[^<]*</string>",
+        lambda m: f"{m.group(1)}<string>{escape(cfg.bundle_id)}</string>",
+    )
+
+
+SLASH = "// {m}"
+TARGETS = [
+    Target("server-const", "libs/hbb_common/src/config.rs", SLASH, _server_const),
+    Target("allow-unsigned-custom", "src/common.rs", SLASH, _allow_unsigned_custom),
+    Target("no-update-notif", "flutter/lib/desktop/pages/desktop_home_page.dart", SLASH, _no_update_notif),
+    Target("no-setup-server-tip", "flutter/lib/desktop/pages/connection_page.dart", SLASH, _no_setup_server_tip),
+    Target("product-strings", "Cargo.toml", "# {m}", _cargo("Cargo.toml")),
+    Target("product-strings", "libs/portable/Cargo.toml", "# {m}", _cargo("libs/portable/Cargo.toml")),
+    Target("product-strings", "flutter/windows/runner/Runner.rc", SLASH, _runner_rc),
+    Target("product-strings", "flutter/macos/Runner/Info.plist", "<!-- {m} -->", _info_plist),
+]
+
+
+def apply(repo_root: Path, cfg: TukConfig) -> list[str]:
+    """Apply all patches transactionally; return ids newly applied."""
+    repo_root = Path(repo_root)
+    pending: dict[str, str] = {}
+    applied: list[str] = []
+    for t in TARGETS:
+        path = repo_root / t.file
+        if not path.is_file():
+            raise PatchAnchorMissing(t.patch_id, t.file)
+        text = pending.get(t.file)
+        if text is None:
+            with open(path, "r", encoding="utf-8", newline="") as fh:
+                text = fh.read()
+        marker = f"TUK-PATCH:{t.patch_id}"
+        if marker in text:
+            continue
+        text = t.edit(text, cfg)
+        eol = _eol(text)
+        if not text.endswith(("\n", "\r")):
+            text += eol
+        text += t.comment.format(m=marker) + eol
+        pending[t.file] = text
+        if t.patch_id not in applied:
+            applied.append(t.patch_id)
+    for rel, text in pending.items():
+        with open(repo_root / rel, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+    return applied
+
+
+def load_config(path: Path) -> TukConfig:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    names = {f.name for f in fields(TukConfig)}
+    return TukConfig(**{k: v for k, v in data.items() if k in names})
+
+
+def main(argv: list[str] | None = None) -> int:
+    here = Path(__file__).resolve().parent
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--repo", default=str(here.parent))
+    ap.add_argument("--config", default=str(here / "config.json"))
+    args = ap.parse_args(argv)
+    try:
+        applied = apply(Path(args.repo), load_config(Path(args.config)))
+    except PatchAnchorMissing as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    print("applied: " + (", ".join(applied) if applied else "nothing (already patched)"))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

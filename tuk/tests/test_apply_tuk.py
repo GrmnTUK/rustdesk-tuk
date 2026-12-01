@@ -1,0 +1,131 @@
+import os
+import re
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "tuk"))
+
+from apply_tuk import PatchAnchorMissing, TukConfig, apply  # noqa: E402
+
+SRC = Path(os.environ.get("RUSTDESK_SRC", REPO))
+
+TOUCHED = [
+    "libs/hbb_common/src/config.rs",
+    "src/common.rs",
+    "flutter/lib/desktop/pages/desktop_home_page.dart",
+    "flutter/lib/desktop/pages/connection_page.dart",
+    "Cargo.toml",
+    "libs/portable/Cargo.toml",
+    "flutter/windows/runner/Runner.rc",
+    "flutter/macos/Runner/Info.plist",
+]
+
+KEY = "HoLv5k3b9z+Rgl2BdoD1Tcgl3dRu555krFE2SK7nsJk="
+
+
+@pytest.fixture
+def cfg():
+    return TukConfig(
+        server="116.203.142.108",
+        key=KEY,
+        internal_app_name="test-internal",
+        display_name="TUK Soporte",
+        bundle_id="com.test.app",
+    )
+
+
+@pytest.fixture
+def upstream_tree(tmp_path):
+    for rel in TOUCHED:
+        dst = tmp_path / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(SRC / rel, dst)
+    return tmp_path
+
+
+def read(root, rel):
+    return (root / rel).read_text(encoding="utf-8")
+
+
+def snapshot(root):
+    return {rel: (root / rel).read_bytes() for rel in TOUCHED}
+
+
+def test_server_const_patched(upstream_tree, cfg):
+    apply(upstream_tree, cfg)
+    text = read(upstream_tree, "libs/hbb_common/src/config.rs")
+    assert '&["116.203.142.108"]' in text
+    assert f'"{KEY}"' in text
+    assert "rs-ny.rustdesk.com" not in text
+    assert "OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw=" not in text
+
+
+def test_custom_signature_check_removed(upstream_tree, cfg):
+    apply(upstream_tree, cfg)
+    text = read(upstream_tree, "src/common.rs")
+    assert "5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=" not in text
+    assert "pub fn read_custom_client" in text
+    assert "sign::verify(&data, &pk)" not in text
+
+
+def test_update_notification_removed(upstream_tree, cfg):
+    apply(upstream_tree, cfg)
+    text = read(upstream_tree, "flutter/lib/desktop/pages/desktop_home_page.dart")
+    assert "updateUrl.isNotEmpty" not in text
+
+
+def test_setup_server_tip_removed(upstream_tree, cfg):
+    apply(upstream_tree, cfg)
+    text = read(upstream_tree, "flutter/lib/desktop/pages/connection_page.dart")
+    assert not re.search(
+        r"^\s*if \(!isIncomingOnly\) setupServerWidget\(\),", text, re.M
+    )
+    assert "startServiceWidget()" in text
+
+
+def test_product_strings(upstream_tree, cfg):
+    apply(upstream_tree, cfg)
+    plist = read(upstream_tree, "flutter/macos/Runner/Info.plist")
+    assert re.search(
+        r"<key>CFBundleDisplayName</key>\s*<string>TUK Soporte</string>", plist
+    )
+    assert re.search(
+        r"<key>CFBundleName</key>\s*<string>TUK Soporte</string>", plist
+    )
+    assert re.search(
+        r"<key>CFBundleIdentifier</key>\s*<string>com\.test\.app</string>", plist
+    )
+    rc = read(upstream_tree, "flutter/windows/runner/Runner.rc")
+    assert 'VALUE "ProductName", "TUK Soporte"' in rc
+    assert 'VALUE "FileDescription", "TUK Soporte"' in rc
+    for rel in ("Cargo.toml", "libs/portable/Cargo.toml"):
+        text = read(upstream_tree, rel)
+        assert 'ProductName = "TUK Soporte"' in text
+        assert 'FileDescription = "TUK Soporte"' in text
+        assert 'description = "TUK Soporte"' in text
+    # internal names untouched
+    assert 'VALUE "InternalName", "rustdesk"' in rc
+    assert 'OriginalFilename = "rustdesk.exe"' in read(upstream_tree, "Cargo.toml")
+
+
+def test_patch_is_idempotent(upstream_tree, cfg):
+    first_ids = apply(upstream_tree, cfg)
+    assert first_ids
+    first = snapshot(upstream_tree)
+    assert apply(upstream_tree, cfg) == []
+    assert snapshot(upstream_tree) == first
+
+
+def test_patch_fails_loudly_when_anchor_missing(upstream_tree, cfg):
+    cfg_rs = upstream_tree / "libs/hbb_common/src/config.rs"
+    lines = cfg_rs.read_bytes().splitlines(keepends=True)
+    cfg_rs.write_bytes(b"".join(l for l in lines if b"RS_PUB_KEY: &str" not in l))
+    before = snapshot(upstream_tree)
+    with pytest.raises(PatchAnchorMissing) as exc:
+        apply(upstream_tree, cfg)
+    assert exc.value.patch_id == "server-const"
+    assert snapshot(upstream_tree) == before
