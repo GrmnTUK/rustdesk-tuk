@@ -13,10 +13,11 @@ rdgen/.github/patches/allowCustom.py (GPL-3.0), see tuk/patches/README.md.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import re
 import sys
-from dataclasses import dataclass, fields
+from dataclasses import MISSING, dataclass, field, fields
 from pathlib import Path
 from typing import Callable
 from xml.sax.saxutils import escape
@@ -29,6 +30,8 @@ class TukConfig:
     internal_app_name: str
     display_name: str
     bundle_id: str
+    override_settings: dict[str, str] = field(default_factory=dict)
+    default_settings: dict[str, str] = field(default_factory=dict)
 
 
 class PatchAnchorMissing(Exception):
@@ -164,6 +167,52 @@ def _info_plist(text: str, cfg: TukConfig) -> str:
     )
 
 
+# --- window-title: user-visible name only; APP_NAME stays internal_app_name --
+def _dart_str(s: str) -> str:
+    return json.dumps(s, ensure_ascii=False).replace("$", "\\$")
+
+
+def _rs_str(s: str) -> str:
+    return json.dumps(s, ensure_ascii=False)
+
+
+def _window_title_common(text: str, cfg: TukConfig) -> str:
+    return _sub_once(
+        "window-title", "flutter/lib/common.dart", text,
+        r"^(String getWindowName\(\{WindowType\? overrideType\}\) \{\s*final name = )bind\.mainGetAppNameSync\(\);",
+        lambda m: f"{m.group(1)}{_dart_str(cfg.display_name)};",
+    )
+
+
+def _window_title_main(text: str, cfg: TukConfig) -> str:
+    return _sub_once(
+        "window-title", "flutter/lib/main.dart", text,
+        r"(Web Client V2 \(Preview\)'\s*:\s*)bind\.mainGetAppNameSync\(\),",
+        lambda m: f"{m.group(1)}{_dart_str(cfg.display_name)},",
+    )
+
+
+def _window_title_tabbar(text: str, cfg: TukConfig) -> str:
+    return _sub_once(
+        "window-title", "flutter/lib/desktop/widgets/tabbar_widget.dart", text,
+        r'const Text\((\s*)"RustDesk",',
+        lambda m: f"Text({m.group(1)}{_dart_str(cfg.display_name)},",
+    )
+
+
+def _window_title_tray(text: str, cfg: TukConfig) -> str:
+    f = "src/tray.rs"
+    start = text.find("let tooltip = |count: usize| {")
+    end = text.find("};", start) if start >= 0 else -1
+    if start < 0 or end < 0:
+        raise PatchAnchorMissing("window-title", f)
+    block = text[start:end]
+    if block.count("crate::get_app_name(),") != 2:
+        raise PatchAnchorMissing("window-title", f)
+    block = block.replace("crate::get_app_name(),", _rs_str(cfg.display_name) + ",")
+    return text[:start] + block + text[end:]
+
+
 SLASH = "// {m}"
 TARGETS = [
     Target("server-const", "libs/hbb_common/src/config.rs", SLASH, _server_const),
@@ -176,6 +225,10 @@ TARGETS = [
     Target("product-strings", "libs/portable/Cargo.toml", "# {m}", _cargo("libs/portable/Cargo.toml")),
     Target("product-strings", "flutter/windows/runner/Runner.rc", SLASH, _runner_rc),
     Target("product-strings", "flutter/macos/Runner/Info.plist", "<!-- {m} -->", _info_plist),
+    Target("window-title", "flutter/lib/common.dart", SLASH, _window_title_common),
+    Target("window-title", "flutter/lib/main.dart", SLASH, _window_title_main),
+    Target("window-title", "flutter/lib/desktop/widgets/tabbar_widget.dart", SLASH, _window_title_tabbar),
+    Target("window-title", "src/tray.rs", SLASH, _window_title_tray),
 ]
 
 
@@ -253,9 +306,50 @@ def apply(repo_root: Path, cfg: TukConfig) -> list[str]:
 
 
 def load_config(path: Path) -> TukConfig:
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
-    names = {f.name for f in fields(TukConfig)}
-    return TukConfig(**{k: v for k, v in data.items() if k in names})
+    path = Path(path)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise FileNotFoundError(f"config file not found: {path}") from None
+    except json.JSONDecodeError as e:
+        raise ValueError(f"{path}: invalid JSON: {e}") from None
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: expected a JSON object")
+    flds = fields(TukConfig)
+    names = {f.name for f in flds}
+    for k in data:
+        if k not in names:
+            raise ValueError(f"{path}: unknown config key '{k}'")
+    for f in flds:
+        if f.name not in data and f.default_factory is MISSING and f.default is MISSING:
+            raise ValueError(f"{path}: missing config key '{f.name}'")
+    cfg = TukConfig(**data)
+    if cfg.internal_app_name == "CHANGE-ME":
+        raise ValueError(f"{path}: internal_app_name is still the placeholder CHANGE-ME")
+    return cfg
+
+
+def build_custom_txt(cfg: TukConfig) -> str:
+    """Content of custom_.txt: base64 (standard, padded) of compact JSON.
+
+    Matches read_custom_client in src/common.rs once allow-unsigned-custom has
+    removed the signature check: decode64 (base64::decode) then serde_json.
+    """
+    override = {
+        "custom-rendezvous-server": cfg.server,
+        "relay-server": cfg.server,
+        "key": cfg.key,
+        **cfg.override_settings,
+    }
+    data: dict = {
+        "app-name": cfg.internal_app_name,
+        "conn-type": "incoming",
+        "override-settings": override,
+    }
+    if cfg.default_settings:
+        data["default-settings"] = dict(cfg.default_settings)
+    raw = json.dumps(data, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return base64.b64encode(raw).decode("ascii")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -263,10 +357,18 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--repo", default=str(here.parent))
     ap.add_argument("--config", default=str(here / "config.json"))
+    ap.add_argument("--write-custom", metavar="PATH",
+                    help="write custom_.txt to PATH and exit, without applying patches")
     args = ap.parse_args(argv)
     try:
-        applied = apply(Path(args.repo), load_config(Path(args.config)))
-    except PatchAnchorMissing as e:
+        cfg = load_config(Path(args.config))
+        if args.write_custom:
+            with open(args.write_custom, "w", encoding="utf-8", newline="") as fh:
+                fh.write(build_custom_txt(cfg))
+            print(f"wrote {args.write_custom}")
+            return 0
+        applied = apply(Path(args.repo), cfg)
+    except (PatchAnchorMissing, ValueError, OSError) as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
     print("applied: " + (", ".join(applied) if applied else "nothing (already patched)"))

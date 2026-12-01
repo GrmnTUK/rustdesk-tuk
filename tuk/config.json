@@ -1,0 +1,19 @@
+{
+  "server": "116.203.142.108",
+  "key": "HoLv5k3b9z+Rgl2BdoD1Tcgl3dRu555krFE2SK7nsJk=",
+  "internal_app_name": "RustDesk",
+  "display_name": "TUK Soporte",
+  "bundle_id": "com.carriez.rustdesk",
+  "override_settings": {
+    "api-server": "",
+    "verification-method": "use-both-passwords",
+    "approve-mode": "password",
+    "allow-auto-update": "N",
+    "enable-check-update": "N",
+    "hide-network-settings": "Y",
+    "hide-security-settings": "Y",
+    "hide-server-settings": "Y",
+    "hide-proxy-settings": "Y"
+  },
+  "default_settings": {}
+}

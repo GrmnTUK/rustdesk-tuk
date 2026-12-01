@@ -23,6 +23,10 @@ TOUCHED = [
     "libs/portable/Cargo.toml",
     "flutter/windows/runner/Runner.rc",
     "flutter/macos/Runner/Info.plist",
+    "flutter/lib/common.dart",
+    "flutter/lib/main.dart",
+    "flutter/lib/desktop/widgets/tabbar_widget.dart",
+    "src/tray.rs",
 ]
 
 KEY = "HoLv5k3b9z+Rgl2BdoD1Tcgl3dRu555krFE2SK7nsJk="
@@ -163,3 +167,30 @@ def test_rename_anchor_missing_raises(upstream_tree, cfg):
         apply(upstream_tree, cfg)
     assert exc.value.patch_id == "custom-txt-rename"
     assert snapshot(upstream_tree) == before
+
+
+def test_window_title_uses_display_name(upstream_tree, cfg):
+    apply(upstream_tree, cfg)
+    common = read(upstream_tree, "flutter/lib/common.dart")
+    body = common.split("String getWindowName(", 1)[1].split("String getWindowNameWithId", 1)[0]
+    assert 'final name = "TUK Soporte";' in body
+    assert "mainGetAppNameSync" not in body
+    main = read(upstream_tree, "flutter/lib/main.dart")
+    assert ": \"TUK Soporte\"," in main
+    tabbar = read(upstream_tree, "flutter/lib/desktop/widgets/tabbar_widget.dart")
+    assert '"TUK Soporte"' in tabbar and '"RustDesk"' not in tabbar
+    tray = read(upstream_tree, "src/tray.rs")
+    assert tray.count('"TUK Soporte"') == 2
+    assert ".with_id(crate::get_app_name().to_lowercase())" in tray
+    # internal name must stay RustDesk
+    cfgrs = (SRC / "libs/hbb_common/src/config.rs").read_text(encoding="utf-8")
+    assert 'RwLock::new("RustDesk".to_owned())' in cfgrs
+    assert 'APP_NAME: RwLock<String> = RwLock::new("RustDesk"' in cfgrs
+    patched = read(upstream_tree, "libs/hbb_common/src/config.rs")
+    assert 'APP_NAME: RwLock<String> = RwLock::new("RustDesk".to_owned())' in patched
+
+
+def test_window_title_escapes_dart_dollar(upstream_tree, cfg):
+    cfg.display_name = 'A$B"C'
+    apply(upstream_tree, cfg)
+    assert r'final name = "A\$B\"C";' in read(upstream_tree, "flutter/lib/common.dart")

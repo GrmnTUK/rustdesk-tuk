@@ -9,6 +9,7 @@ Esta rama es la base del cliente **TUK Soporte**, una versión de RustDesk con m
 - Apunta al servidor propio de TUK, no a los servidores públicos de RustDesk.
   - Servidor: `116.203.142.108`
   - Clave pública: se toma del servidor (no incluir claves privadas en el repo).
+- Bundle id de macOS conservado a propósito como el de upstream, `com.carriez.rustdesk` (los nombres de servicio y helper dependen de él; no se admite convivir con el RustDesk oficial en el mismo Mac).
 - Los ficheros de la personalización viven en `tuk/`. El logo está en `tuk/logo.png`.
 - `tuk/apply_tuk.py` aplica la personalización sobre el código de RustDesk (pendiente de Task 2-4).
 
