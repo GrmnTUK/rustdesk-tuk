@@ -87,9 +87,17 @@ def _allow_unsigned_custom(text: str, cfg: TukConfig) -> str:
     block = "".join(lines[s:s + 9])  # KEY line + the 8 following lines
     if "get_rs_pk" not in block or "sign::verify" not in block:
         raise PatchAnchorMissing("allow-unsigned-custom", f)
-    lines = lines[:s] + lines[s + 9:]
-    # rdgen also renames custom.txt -> custom_.txt in this file.
-    return "".join(l.replace("custom.txt", "custom_.txt") for l in lines)
+    return "".join(lines[:s] + lines[s + 9:])
+
+
+# --- custom-txt-rename (rdgen renames in common.rs only; we do windows.rs too,
+# whose staged-install path copies custom.txt and then calls load_custom_client)
+def _rename_custom_txt(rel: str) -> Edit:
+    def edit(text: str, cfg: TukConfig) -> str:
+        if "custom.txt" not in text:
+            raise PatchAnchorMissing("custom-txt-rename", rel)
+        return text.replace("custom.txt", "custom_.txt")
+    return edit
 
 
 # --- no-update-notif --------------------------------------------------------
@@ -160,6 +168,8 @@ SLASH = "// {m}"
 TARGETS = [
     Target("server-const", "libs/hbb_common/src/config.rs", SLASH, _server_const),
     Target("allow-unsigned-custom", "src/common.rs", SLASH, _allow_unsigned_custom),
+    Target("custom-txt-rename", "src/common.rs", SLASH, _rename_custom_txt("src/common.rs")),
+    Target("custom-txt-rename", "src/platform/windows.rs", SLASH, _rename_custom_txt("src/platform/windows.rs")),
     Target("no-update-notif", "flutter/lib/desktop/pages/desktop_home_page.dart", SLASH, _no_update_notif),
     Target("no-setup-server-tip", "flutter/lib/desktop/pages/connection_page.dart", SLASH, _no_setup_server_tip),
     Target("product-strings", "Cargo.toml", "# {m}", _cargo("Cargo.toml")),

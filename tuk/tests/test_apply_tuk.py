@@ -16,6 +16,7 @@ SRC = Path(os.environ.get("RUSTDESK_SRC", REPO))
 TOUCHED = [
     "libs/hbb_common/src/config.rs",
     "src/common.rs",
+    "src/platform/windows.rs",
     "flutter/lib/desktop/pages/desktop_home_page.dart",
     "flutter/lib/desktop/pages/connection_page.dart",
     "Cargo.toml",
@@ -128,4 +129,32 @@ def test_patch_fails_loudly_when_anchor_missing(upstream_tree, cfg):
     with pytest.raises(PatchAnchorMissing) as exc:
         apply(upstream_tree, cfg)
     assert exc.value.patch_id == "server-const"
+    assert snapshot(upstream_tree) == before
+
+
+def test_custom_txt_renamed_consistently(upstream_tree, cfg):
+    apply(upstream_tree, cfg)
+    for rel in ("src/common.rs", "src/platform/windows.rs"):
+        text = read(upstream_tree, rel)
+        assert "custom.txt" not in text
+        assert "custom_.txt" in text
+
+
+def test_later_anchor_missing_leaves_all_files_untouched(upstream_tree, cfg):
+    plist = upstream_tree / "flutter/macos/Runner/Info.plist"
+    plist.write_bytes(plist.read_bytes().replace(b"CFBundleIdentifier", b"CFBundleIdentifierX"))
+    before = snapshot(upstream_tree)
+    with pytest.raises(PatchAnchorMissing) as exc:
+        apply(upstream_tree, cfg)
+    assert exc.value.patch_id == "product-strings"
+    assert snapshot(upstream_tree) == before  # incl. config.rs from the earlier patch
+
+
+def test_rename_anchor_missing_raises(upstream_tree, cfg):
+    win = upstream_tree / "src/platform/windows.rs"
+    win.write_bytes(win.read_bytes().replace(b"custom.txt", b"other.txt"))
+    before = snapshot(upstream_tree)
+    with pytest.raises(PatchAnchorMissing) as exc:
+        apply(upstream_tree, cfg)
+    assert exc.value.patch_id == "custom-txt-rename"
     assert snapshot(upstream_tree) == before
