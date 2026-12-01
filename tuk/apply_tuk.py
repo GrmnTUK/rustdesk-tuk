@@ -213,6 +213,65 @@ def _window_title_tray(text: str, cfg: TukConfig) -> str:
     return text[:start] + block + text[end:]
 
 
+def _cpp_wstr(s: str) -> str:
+    out = []
+    for ch in s:
+        if ch in '\\"':
+            out.append("\\" + ch)
+        elif 0x20 <= ord(ch) < 0x7F and ch != "?":
+            out.append(ch)
+        else:
+            u = ch.encode("utf-16-le")
+            out.extend(
+                r"\u%04X" % int.from_bytes(u[i:i + 2], "little") for i in range(0, len(u), 2)
+            )
+    return 'L"' + "".join(out) + '"'
+
+
+def _window_title_main_cpp(text: str, cfg: TukConfig) -> str:
+    # The runner window is created with this title and found by it
+    # (single-instance check, URI dispatch), so both must agree. Rust side:
+    # core_main.rs send_message_to_hnwd.
+    f = "flutter/windows/runner/main.cpp"
+    eol = _eol(text)
+    text = _sub_once(
+        "window-title", f, text,
+        r"^([ \t]*)// Uri links dispatch(?=\r?$)",
+        lambda m: (
+            f"{m.group(1)}const std::wstring window_app_name = {_cpp_wstr(cfg.display_name)};{eol}"
+            f"{m.group(1)}// Uri links dispatch"
+        ),
+    )
+    text = _sub_once(
+        "window-title", f, text,
+        r"(::FindWindowW\(getWindowClassName\(\), )app_name\.c_str\(\)\)",
+        lambda m: f"{m.group(1)}window_app_name.c_str())",
+    )
+    text = _sub_once(
+        "window-title", f, text,
+        r'(window_title = )app_name( \+ L" - Connection Manager";)',
+        lambda m: f"{m.group(1)}window_app_name{m.group(2)}",
+    )
+    text = _sub_once(
+        "window-title", f, text,
+        r'(window_title = )app_name( \+ L" - Install";)',
+        lambda m: f"{m.group(1)}window_app_name{m.group(2)}",
+    )
+    return _sub_once(
+        "window-title", f, text,
+        r"(\} else \{\s*window_title = )app_name;",
+        lambda m: f"{m.group(1)}window_app_name;",
+    )
+
+
+def _window_title_core_main(text: str, cfg: TukConfig) -> str:
+    return _sub_once(
+        "window-title", "src/core_main.rs", text,
+        r"(send_message_to_hnwd\(\s*&crate::platform::FLUTTER_RUNNER_WIN32_WINDOW_CLASS,\s*)&crate::get_app_name\(\),",
+        lambda m: f"{m.group(1)}{_rs_str(cfg.display_name)},",
+    )
+
+
 SLASH = "// {m}"
 TARGETS = [
     Target("server-const", "libs/hbb_common/src/config.rs", SLASH, _server_const),
@@ -229,6 +288,8 @@ TARGETS = [
     Target("window-title", "flutter/lib/main.dart", SLASH, _window_title_main),
     Target("window-title", "flutter/lib/desktop/widgets/tabbar_widget.dart", SLASH, _window_title_tabbar),
     Target("window-title", "src/tray.rs", SLASH, _window_title_tray),
+    Target("window-title", "flutter/windows/runner/main.cpp", SLASH, _window_title_main_cpp),
+    Target("window-title", "src/core_main.rs", SLASH, _window_title_core_main),
 ]
 
 

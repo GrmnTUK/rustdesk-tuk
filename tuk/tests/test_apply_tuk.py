@@ -27,6 +27,8 @@ TOUCHED = [
     "flutter/lib/main.dart",
     "flutter/lib/desktop/widgets/tabbar_widget.dart",
     "src/tray.rs",
+    "flutter/windows/runner/main.cpp",
+    "src/core_main.rs",
 ]
 
 KEY = "HoLv5k3b9z+Rgl2BdoD1Tcgl3dRu555krFE2SK7nsJk="
@@ -194,3 +196,27 @@ def test_window_title_escapes_dart_dollar(upstream_tree, cfg):
     cfg.display_name = 'A$B"C'
     apply(upstream_tree, cfg)
     assert r'final name = "A\$B\"C";' in read(upstream_tree, "flutter/lib/common.dart")
+
+
+def test_main_window_title_lookup_consistent(upstream_tree, cfg):
+    apply(upstream_tree, cfg)
+    cpp = read(upstream_tree, "flutter/windows/runner/main.cpp")
+    assert 'window_app_name = L"TUK Soporte";' in cpp
+    assert "FindWindowW(getWindowClassName(), window_app_name.c_str())" in cpp
+    assert "FindWindowW(getWindowClassName(), app_name" not in cpp
+    assert re.search(r"window_title = window_app_name;", cpp)
+    assert not re.search(r"window_title = app_name", cpp)
+    rs = read(upstream_tree, "src/core_main.rs")
+    m = re.search(r"send_message_to_hnwd\(([^;]*?)\);", rs, re.S)
+    assert m and '"TUK Soporte"' in m.group(1) and "get_app_name" not in m.group(1)
+    # Flutter-side title set at runtime matches what the runner looks up
+    common = read(upstream_tree, "flutter/lib/common.dart")
+    assert 'final name = "TUK Soporte";' in common
+
+
+def test_cpp_wstr_escapes():
+    from apply_tuk import _cpp_wstr
+    assert _cpp_wstr('A"B\\') == r'L"A\"B\\"'
+    assert _cpp_wstr(chr(0xD1) + "?") == 'L"' + chr(92) + "u00D1" + chr(92) + 'u003F"'
+
+
