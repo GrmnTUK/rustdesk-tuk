@@ -30,9 +30,9 @@ saltan la firma y las verificaciones `codesign --verify` / `spctl`):
 
 - `MACOS_P12_BASE64`: certificado "Developer ID Application" (.p12) en base64.
 - `MACOS_P12_PASSWORD`: contraseña del .p12.
-- `MACOS_CODESIGN_IDENTITY`: el workflow lo expande **sin comillas** (como upstream: "the identity secret carries its
-  own shell quoting"), así que el valor del secreto debe incluir las comillas dobles:
-  `"Developer ID Application: <Nombre> (<TEAMID>)"`.
+- `MACOS_CODESIGN_IDENTITY`: `"Developer ID Application: <Nombre> (<TEAMID>)"`. El workflow lo recibe por variable
+  de entorno y quita las comillas dobles de los extremos si las lleva (upstream lo expandía sin comillas en el
+  script), así que vale con o sin ellas.
 - `MACOS_NOTARIZE_JSON`: clave de App Store Connect para `rcodesign notary-submit`, en base64.
 
 Windows sale sin firmar (no se define `SIGN_BASE_URL`).
