@@ -989,7 +989,7 @@ jobs:
       - name: Check sign and import sign key
         if: env.MACOS_P12_BASE64 != null
         run: |
-          security default-keychain -s rustdesk.keychain
+          security default-keychain -s "$HOME/Library/Keychains/rustdesk.keychain-db" # TUK: full path
           security find-identity -v
 
       - name: Import notarize key
@@ -1189,8 +1189,9 @@ jobs:
           CREATE_DMG="$(readlink -f "$CREATE_DMG")"
           sed -i -e 's/MAXIMUM_UNMOUNTING_ATTEMPTS=3/MAXIMUM_UNMOUNTING_ATTEMPTS=7/' "$CREATE_DMG"
           # Unlock keychain
-          security default-keychain -s rustdesk.keychain
-          security unlock-keychain -p "$MACOS_P12_PASSWORD" rustdesk.keychain # TUK: from env
+          KC="$HOME/Library/Keychains/rustdesk.keychain-db" # TUK: full path; macos-26 fails to unlock the bare name
+          security default-keychain -s "$KC" # TUK
+          security unlock-keychain -p "$MACOS_P12_PASSWORD" "$KC" || echo "::warning::keychain re-unlock failed; continuing (unlocked by import step, lut 21600)" # TUK: from env
           # start sign the rustdesk.app and dmg
           rm -rf *.dmg || true
           # TUK: the secret value carries its own double quotes; strip them since the shell no longer parses it
